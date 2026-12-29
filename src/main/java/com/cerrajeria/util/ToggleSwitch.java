@@ -5,8 +5,12 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.shape.Circle;
 import javafx.util.Duration;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ToggleSwitch extends StackPane {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ToggleSwitch.class);
 
     private static final double W = 48;
     private static final double H = 24;
@@ -44,12 +48,14 @@ public class ToggleSwitch extends StackPane {
     /** Cambia el estado SIN disparar onToggle (para inicializar). */
     public void setSelectedSilent(boolean value) {
         if (this.selected == value) return;
+        LOG.trace("ToggleSwitch estado silencioso: {} -> {}", this.selected, value);
         this.selected = value;
         animate();
     }
 
     private void toggle() {
         selected = !selected;
+        LOG.debug("ToggleSwitch clickeado -> {}", selected ? "ON" : "OFF");
         animate();
         if (onToggle != null) onToggle.run();
     }

@@ -3,28 +3,43 @@ package com.cerrajeria.dao;
 import com.cerrajeria.model.ItemPresupuesto;
 import com.cerrajeria.model.Presupuesto;
 import com.cerrajeria.model.Producto;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.sql.*;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
 public class PresupuestoDAO {
+
+  private static final Logger LOG = LoggerFactory.getLogger(PresupuestoDAO.class);
 
   public int numeroSiguiente() throws SQLException {
     String sql = "SELECT COALESCE(MAX(numero), 0) + 1 AS n FROM presupuesto";
     try (Connection cn = ConexionDB.getConexion();
         PreparedStatement ps = cn.prepareStatement(sql);
         ResultSet rs = ps.executeQuery()) {
-      if (rs.next())
-        return rs.getInt("n");
+      if (rs.next()) {
+        int n = rs.getInt("n");
+        LOG.debug("Siguiente número de presupuesto: {}", n);
+        return n;
+      }
+    } catch (SQLException e) {
+      LOG.error("Error al calcular el siguiente número de presupuesto", e);
+      throw e;
     }
+    LOG.warn("numeroSiguiente() no obtuvo resultado, usando 1 por defecto");
     return 1;
   }
 
   public int guardar(Presupuesto p) throws SQLException {
+    LOG.info("Guardando presupuesto N° {} (cliente='{}', items={}, total=${})",
+        p.getNumero(), p.getClienteNombre(),
+        p.getItems() == null ? 0 : p.getItems().size(),
+        String.format("%.2f", p.getTotal()));
     try (Connection cn = ConexionDB.getConexion()) {
       cn.setAutoCommit(false);
+      LOG.debug("Transacción iniciada para presupuesto N° {}", p.getNumero());
       try {
         // 1) Insertar cabecera
         String sqlP = """
@@ -51,6 +66,7 @@ public class PresupuestoDAO {
             presupuestoId = rs.getInt(1);
           }
         }
+        LOG.debug("Cabecera insertada: presupuestoId={}", presupuestoId);
 
         // 2) Insertar items
         String sqlI = """
@@ -58,6 +74,7 @@ public class PresupuestoDAO {
                 (presupuesto_id, producto_id, cantidad, precio_unitario, descuento_item)
                 VALUES (?, ?, ?, ?, ?)
             """;
+        int itemsInsertados = 0;
         try (PreparedStatement ps = cn.prepareStatement(sqlI)) {
           for (ItemPresupuesto it : p.getItems()) {
             ps.setInt(1, presupuestoId);
@@ -66,22 +83,34 @@ public class PresupuestoDAO {
             ps.setDouble(4, it.getPrecioUnitario());
             ps.setDouble(5, it.getDescuentoItem());
             ps.addBatch();
+            itemsInsertados++;
           }
           ps.executeBatch();
         }
+        LOG.debug("Items insertados en batch: {}", itemsInsertados);
 
         cn.commit();
+        LOG.info("Presupuesto N° {} guardado OK (id={}, {} items)",
+            p.getNumero(), presupuestoId, itemsInsertados);
+
         p.setId(presupuestoId);
         return presupuestoId;
 
       } catch (SQLException e) {
-        cn.rollback();
+        LOG.error("Error guardando presupuesto N° {} -> ROLLBACK", p.getNumero(), e);
+        try {
+          cn.rollback();
+          LOG.debug("Rollback ejecutado para presupuesto N° {}", p.getNumero());
+        } catch (SQLException re) {
+          LOG.error("Fallo el rollback del presupuesto N° {}", p.getNumero(), re);
+        }
         throw e;
       }
     }
   }
 
   public List<Presupuesto> listar() throws SQLException {
+    LOG.debug("Listando presupuestos");
     String sql = "SELECT * FROM presupuesto ORDER BY fecha DESC, numero DESC";
     List<Presupuesto> lista = new ArrayList<>();
     try (Connection cn = ConexionDB.getConexion();
@@ -89,11 +118,16 @@ public class PresupuestoDAO {
         ResultSet rs = ps.executeQuery()) {
       while (rs.next())
         lista.add(mapear(rs));
+    } catch (SQLException e) {
+      LOG.error("Error al listar presupuestos", e);
+      throw e;
     }
+    LOG.info("Presupuestos listados: {}", lista.size());
     return lista;
   }
 
   public Presupuesto buscarPorId(int id) throws SQLException {
+    LOG.debug("Buscando presupuesto id={}", id);
     try (Connection cn = ConexionDB.getConexion()) {
 
       // 1) Cabecera
@@ -106,10 +140,12 @@ public class PresupuestoDAO {
             p = mapear(rs);
         }
       }
-      if (p == null)
+      if (p == null) {
+        LOG.warn("Presupuesto id={} no encontrado", id);
         return null;
+      }
 
-      // 2) Items (misma conexión, sin cerrarla en el medio)
+      // 2) Items
       String sqlI = """
               SELECT i.*, p.nombre, p.marca, p.precio_venta
               FROM presupuesto_item i
@@ -138,11 +174,18 @@ public class PresupuestoDAO {
         }
       }
       p.setItems(items);
+      LOG.debug("Presupuesto id={} cargado: N° {}, {} items",
+          id, p.getNumero(), items.size());
       return p;
+
+    } catch (SQLException e) {
+      LOG.error("Error al buscar presupuesto id={}", id, e);
+      throw e;
     }
   }
 
   public List<Presupuesto> buscar(String texto) throws SQLException {
+    LOG.debug("Buscando presupuestos por texto: '{}'", texto);
     String sql = """
             SELECT * FROM presupuesto
             WHERE LOWER(cliente_nombre) LIKE ?
@@ -159,7 +202,11 @@ public class PresupuestoDAO {
         while (rs.next())
           lista.add(mapear(rs));
       }
+    } catch (SQLException e) {
+      LOG.error("Error al buscar presupuestos con texto '{}'", texto, e);
+      throw e;
     }
+    LOG.info("Búsqueda de presupuestos '{}' -> {} resultados", texto, lista.size());
     return lista;
   }
 

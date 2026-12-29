@@ -6,6 +6,8 @@ import com.cerrajeria.dao.ProductoDAO;
 import com.cerrajeria.model.Categoria;
 import com.cerrajeria.model.Producto;
 import com.cerrajeria.model.Proveedor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +16,8 @@ import java.time.LocalDate;
 import java.util.*;
 
 public class ImportadorProductos {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ImportadorProductos.class);
 
   public static class Resultado {
     public int insertados, saltados, errores;
@@ -41,19 +45,17 @@ public class ImportadorProductos {
    * El precio de venta se calcula con los porcentajes del proveedor.
    */
   public static Resultado importar(File csv, Proveedor proveedor) throws Exception {
+    LOG.info("Importación CSV iniciada: archivo='{}', proveedor='{}'",
+        csv.getName(), proveedor.getNombre());
     Resultado r = new Resultado();
     Map<String, Integer> categorias = asegurarCategorias();
 
-    // Info del proveedor en consola
     double factor = (1 + proveedor.getIvaPorcentaje() / 100.0)
         * (1 + proveedor.getMarkupPorcentaje() / 100.0);
-    System.out.println("🏭 Proveedor: " + proveedor.getNombre());
-    System.out.println("   IVA:    " + proveedor.getIvaPorcentaje() + "%");
-    System.out.println("   Markup: " + proveedor.getMarkupPorcentaje() + "%");
-    System.out.printf("   → Precio final = costo × %.3f (ganancia %.1f%% sobre costo)%n",
-        factor, (factor - 1) * 100);
+    LOG.info("Proveedor '{}': IVA={}%, markup={}% -> factor={}",
+        proveedor.getNombre(), proveedor.getIvaPorcentaje(),
+        proveedor.getMarkupPorcentaje(), String.format("%.3f", factor));
 
-    // Cache de modelos ya existentes
     Set<String> modelosExistentes = new HashSet<>();
     try (Connection cn = ConexionDB.getConexion();
         PreparedStatement ps = cn.prepareStatement(
@@ -62,9 +64,8 @@ public class ImportadorProductos {
       while (rs.next())
         modelosExistentes.add(rs.getString(1));
     }
-    System.out.println("📦 Modelos ya en base: " + modelosExistentes.size());
+    LOG.info("Modelos ya en base: {}", modelosExistentes.size());
 
-    // Leer todas las líneas para detectar separador
     List<String> lineas = new ArrayList<>();
     try (BufferedReader br = new BufferedReader(new InputStreamReader(
         new FileInputStream(csv), StandardCharsets.UTF_8))) {
@@ -72,8 +73,9 @@ public class ImportadorProductos {
       while ((l = br.readLine()) != null)
         lineas.add(l);
     }
+    LOG.debug("Archivo leído: {} líneas totales", lineas.size());
     String sep = detectarSeparador(lineas);
-    System.out.println("🔍 Separador detectado: '" + sep + "'");
+    LOG.info("Separador detectado: '{}'", sep);
 
     boolean enDatos = false;
     int fila = 0;
@@ -82,7 +84,6 @@ public class ImportadorProductos {
       if (linea.isBlank())
         continue;
 
-      // Buscar header
       if (!enDatos) {
         String low = linea.toLowerCase();
         if (low.contains("descrip. del grupo")
@@ -91,7 +92,7 @@ public class ImportadorProductos {
             || low.contains("descrip. del articulo")
             || low.contains("descrip. del artículo")) {
           enDatos = true;
-          System.out.println("📋 Header en línea " + fila);
+          LOG.info("Encabezado detectado en línea {}", fila);
         }
         continue;
       }
@@ -99,8 +100,10 @@ public class ImportadorProductos {
       String[] p = parseCSV(linea, sep);
       if (p.length < 6) {
         r.saltados++;
+        String motivo = "Línea " + fila + ": solo " + p.length + " columnas";
+        LOG.debug("Saltada {}", motivo);
         if (r.motivos.size() < 10)
-          r.motivos.add("Línea " + fila + ": solo " + p.length + " columnas");
+          r.motivos.add(motivo);
         continue;
       }
 
@@ -113,17 +116,22 @@ public class ImportadorProductos {
 
         if (nombre.isEmpty()) {
           r.saltados++;
+          String motivo = "Línea " + fila + ": nombre vacío";
+          LOG.debug("Saltada {}", motivo);
           if (r.motivos.size() < 10)
-            r.motivos.add("Línea " + fila + ": nombre vacío");
+            r.motivos.add(motivo);
           continue;
         }
         if (modelo.isEmpty()) {
           modelo = "S/M-" + fila;
+          LOG.debug("Línea {} sin modelo, asignado '{}'", fila, modelo);
         }
         if (modelosExistentes.contains(modelo)) {
           r.saltados++;
+          String motivo = "Línea " + fila + ": modelo ya existe (" + modelo + ")";
+          LOG.debug("Saltada {}", motivo);
           if (r.motivos.size() < 10)
-            r.motivos.add("Línea " + fila + ": modelo ya existe (" + modelo + ")");
+            r.motivos.add(motivo);
           continue;
         }
 
@@ -144,20 +152,24 @@ public class ImportadorProductos {
         new ProductoDAO().insertar(prod);
         modelosExistentes.add(modelo);
         r.insertados++;
+        LOG.debug("Insertado producto '{}' (modelo={}, costo={}, venta={})",
+            nombre, modelo, costo, venta);
 
         if (r.insertados % 100 == 0)
-          System.out.println("  ... " + r.insertados + " insertados");
+          LOG.info("Progreso CSV: {} productos insertados", r.insertados);
 
       } catch (Exception e) {
         r.errores++;
+        String motivo = "Línea " + fila + ": " + e.getMessage();
+        LOG.error("Error en línea {}: {}", fila, e.getMessage(), e);
         if (r.motivos.size() < 10)
-          r.motivos.add("Línea " + fila + ": " + e.getMessage());
+          r.motivos.add(motivo);
       }
     }
+    LOG.info("Importación CSV finalizada: {} insertados, {} saltados, {} errores",
+        r.insertados, r.saltados, r.errores);
     return r;
   }
-
-  // ========== Detección de separador ==========
 
   private static String detectarSeparador(List<String> lineas) {
     String[] candidatos = { ";", ",", "\t", "|" };
@@ -177,10 +189,9 @@ public class ImportadorProductos {
         }
       }
     }
+    LOG.debug("Detector de separador: '{}' con {} columnas", mejor, mejorCuenta);
     return mejor;
   }
-
-  // ========== Categorías ==========
 
   private static final String[] CATEGORIAS_EXCEL = {
       "DESTRABA PESTILLO", "CERRADURAS PARA BLINDEX",
@@ -204,8 +215,10 @@ public class ImportadorProductos {
     for (Categoria c : new CategoriaDAO().listar()) {
       mapa.put(c.getNombre().toLowerCase(), c.getId());
     }
+    LOG.debug("Categorías preexistentes en cache: {}", mapa.size());
 
     try (Connection cn = ConexionDB.getConexion()) {
+      int creadas = 0;
       for (String nombre : CATEGORIAS_EXCEL) {
         String key = nombre.toLowerCase();
         if (mapa.containsKey(key))
@@ -219,15 +232,15 @@ public class ImportadorProductos {
           try (ResultSet rs = ps.getGeneratedKeys()) {
             rs.next();
             mapa.put(key, rs.getInt(1));
-            System.out.println("  + Categoría nueva: " + nombre);
+            creadas++;
+            LOG.info("Categoría creada: '{}' (id={})", nombre, rs.getInt(1));
           }
         }
       }
+      LOG.debug("Categorías nuevas creadas: {}", creadas);
     }
     return mapa;
   }
-
-  // ========== Helpers ==========
 
   private static String[] parseCSV(String linea, String sep) {
     List<String> campos = new ArrayList<>();
@@ -258,6 +271,7 @@ public class ImportadorProductos {
   private static double parsePrecio(String s) {
     if (s == null)
       return 0;
+    String original = s;
     s = s.trim().replace("$", "").replace(" ", "");
     if (s.isEmpty())
       return 0;
@@ -269,6 +283,7 @@ public class ImportadorProductos {
     try {
       return Double.parseDouble(s);
     } catch (NumberFormatException e) {
+      LOG.warn("Precio inválido '{}' (original='{}'), usando 0", s, original);
       return 0;
     }
   }

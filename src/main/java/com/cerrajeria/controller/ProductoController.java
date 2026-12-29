@@ -19,23 +19,21 @@ import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ProductoController {
 
-  @FXML
-  private TextField txtBuscar;
-  @FXML
-  private ComboBox<Categoria> cbFiltroCategoria;
-  @FXML
-  private Button btnNuevo, btnEditar, btnEliminar, btnRefrescar;
-  @FXML
-  private TableView<Producto> tabla;
-  @FXML
-  private TableColumn<Producto, String> colNombre, colMarca, colCategoria;
-  @FXML
-  private TableColumn<Producto, Double> colPrecio;
-  @FXML
-  private TableColumn<Producto, Integer> colStock;
+  private static final Logger LOG = LoggerFactory.getLogger(ProductoController.class);
+
+  @FXML private TextField txtBuscar;
+  @FXML private ComboBox<Categoria> cbFiltroCategoria;
+  @FXML private Button btnNuevo, btnEditar, btnEliminar, btnRefrescar;
+  @FXML private TableView<Producto> tabla;
+  @FXML private TableColumn<Producto, String> colNombre, colMarca, colCategoria;
+  @FXML private TableColumn<Producto, Double> colPrecio;
+  @FXML private TableColumn<Producto, Integer> colStock;
+  @FXML private Button btnImportar;
 
   private final ProductoDAO dao = new ProductoDAO();
   private ObservableList<Producto> todos;
@@ -43,6 +41,7 @@ public class ProductoController {
 
   @FXML
   public void initialize() {
+    LOG.info("Inicializando ProductoController");
     configurarColumnas();
     configurarFiltros();
     cargarDatos();
@@ -59,16 +58,14 @@ public class ProductoController {
     colStock.setCellValueFactory(c -> new SimpleObjectProperty<>(c.getValue().getStock()));
 
     colPrecio.setCellFactory(col -> new TableCell<>() {
-      @Override
-      protected void updateItem(Double v, boolean empty) {
+      @Override protected void updateItem(Double v, boolean empty) {
         super.updateItem(v, empty);
         setText(empty || v == null ? null : String.format("$%.2f", v));
       }
     });
 
     colStock.setCellFactory(col -> new TableCell<>() {
-      @Override
-      protected void updateItem(Integer v, boolean empty) {
+      @Override protected void updateItem(Integer v, boolean empty) {
         super.updateItem(v, empty);
         if (empty || v == null) {
           setText(null);
@@ -90,33 +87,43 @@ public class ProductoController {
       lista.add(0, new Categoria(-1, "— Todas —"));
       cbFiltroCategoria.setItems(lista);
       cbFiltroCategoria.getSelectionModel().selectFirst();
+      LOG.debug("Categorías cargadas para filtro: {}", lista.size());
     } catch (Exception e) {
-      e.printStackTrace();
+      LOG.error("Error al cargar categorías para filtro", e);
     }
 
-    txtBuscar.textProperty().addListener((o, a, b) -> aplicarFiltros());
-    cbFiltroCategoria.valueProperty().addListener((o, a, b) -> aplicarFiltros());
+    txtBuscar.textProperty().addListener((o, a, b) -> {
+      LOG.debug("Filtro texto productos: '{}'", b);
+      aplicarFiltros();
+    });
+    cbFiltroCategoria.valueProperty().addListener((o, a, b) -> {
+      LOG.debug("Filtro categoría productos: {}",
+              b == null ? "null" : b.getNombre());
+      aplicarFiltros();
+    });
   }
 
   private void cargarDatos() {
     try {
+      LOG.info("Cargando productos activos...");
       todos = FXCollections.observableArrayList(dao.listarActivos());
       filtrados = new FilteredList<>(todos, p -> true);
       SortedList<Producto> ordenados = new SortedList<>(filtrados);
       ordenados.comparatorProperty().bind(tabla.comparatorProperty());
       tabla.setItems(ordenados);
+      LOG.info("Productos cargados: {}", todos.size());
 
-      // 👇 auto-fit DESPUÉS de setear items
-      Platform.runLater(() -> TableUtils.autoAjustarColumnas(tabla, 400));
-
+      Platform.runLater(() -> {
+        LOG.debug("Auto-ajustando columnas de la tabla de productos");
+        TableUtils.autoAjustarColumnas(tabla, 400);
+      });
     } catch (Exception e) {
-      e.printStackTrace();
+      LOG.error("Error al cargar productos", e);
     }
   }
 
   private void aplicarFiltros() {
-    if (filtrados == null)
-      return; // 👈 guard por si falló cargarDatos()
+    if (filtrados == null) return;
     String q = txtBuscar.getText() == null ? "" : txtBuscar.getText().toLowerCase();
     Categoria cat = cbFiltroCategoria.getValue();
     boolean filtrarPorCat = (cat != null && cat.getId() != -1);
@@ -129,14 +136,18 @@ public class ProductoController {
           || (p.getModelo() != null && p.getModelo().toLowerCase().contains(q));
       return okCat && okTxt;
     });
+    LOG.debug("Filtros aplicados: {} productos visibles", filtrados.size());
   }
 
   private void configurarDobleClic() {
     tabla.setRowFactory(tv -> {
       TableRow<Producto> row = new TableRow<>();
       row.setOnMouseClicked(ev -> {
-        if (ev.getClickCount() == 2 && !row.isEmpty())
+        if (ev.getClickCount() == 2 && !row.isEmpty()) {
+          LOG.debug("Doble clic en producto '{}' -> editar",
+                  row.getItem().getNombre());
           editar();
+        }
       });
       return row;
     });
@@ -153,18 +164,25 @@ public class ProductoController {
 
   @FXML
   private void nuevo() {
+    LOG.info("Usuario creó nuevo producto");
     abrirFormulario(null);
   }
 
   @FXML
   private void editar() {
     Producto sel = tabla.getSelectionModel().getSelectedItem();
-    if (sel != null)
-      abrirFormulario(sel);
+    if (sel == null) {
+      LOG.debug("editar() invocado sin selección");
+      return;
+    }
+    LOG.info("Usuario editó producto '{}' (id={})", sel.getNombre(), sel.getId());
+    abrirFormulario(sel);
   }
 
   private void abrirFormulario(Producto p) {
     try {
+      LOG.debug("Abriendo formulario de producto (modo={})",
+              p == null ? "nuevo" : "edición");
       FXMLLoader loader = new FXMLLoader(
           getClass().getResource("/views/ProductoFormView.fxml"));
       Parent root = loader.load();
@@ -180,49 +198,59 @@ public class ProductoController {
       dialog.showAndWait();
 
       if (ctrl.isGuardado()) {
+        LOG.info("Formulario cerrado con cambios guardados, recargando...");
         cargarDatos();
         aplicarFiltros();
+      } else {
+        LOG.debug("Formulario cerrado sin cambios");
       }
     } catch (Exception e) {
-      e.printStackTrace();
+      LOG.error("Error al abrir formulario de producto", e);
     }
   }
 
   @FXML
   private void eliminar() {
     Producto sel = tabla.getSelectionModel().getSelectedItem();
-    if (sel == null)
+    if (sel == null) {
+      LOG.debug("eliminar() invocado sin selección");
       return;
+    }
+    LOG.info("Solicitud de desactivación de producto '{}' (id={})",
+            sel.getNombre(), sel.getId());
 
     Alert a = new Alert(Alert.AlertType.CONFIRMATION);
     a.setTitle("Eliminar producto");
     a.setHeaderText(null);
     a.setContentText("¿Desactivar \"" + sel.getNombre() + "\"?");
-    if (a.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
+    if (a.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) {
+      LOG.info("Desactivación cancelada por el usuario");
       return;
+    }
 
     try {
       dao.desactivar(sel.getId());
+      LOG.info("Producto '{}' (id={}) desactivado", sel.getNombre(), sel.getId());
       cargarDatos();
       aplicarFiltros();
     } catch (Exception e) {
-      e.printStackTrace();
+      LOG.error("Error al desactivar producto id={}", sel.getId(), e);
     }
   }
 
   @FXML
   public void refrescar() {
+    LOG.info("Refrescando lista de productos");
     cargarDatos();
     aplicarFiltros();
   }
 
   @FXML
-  private Button btnImportar;
-
-  @FXML
   private void importar() {
+    LOG.info("Usuario solicitó importar productos desde Excel");
     try {
       if (new com.cerrajeria.dao.ProveedorDAO().listar().isEmpty()) {
+        LOG.warn("No hay proveedores cargados; importación bloqueada");
         new Alert(Alert.AlertType.WARNING,
             "Primero cargá un proveedor (menú Proveedores).").showAndWait();
         return;
@@ -232,22 +260,28 @@ public class ProductoController {
       fc.getExtensionFilters().add(
           new javafx.stage.FileChooser.ExtensionFilter("Excel", "*.xlsx", "*.xls"));
       java.io.File archivo = fc.showOpenDialog(tabla.getScene().getWindow());
-      if (archivo == null)
+      if (archivo == null) {
+        LOG.info("Selección de archivo cancelada");
         return;
+      }
+      LOG.info("Archivo Excel seleccionado: {}", archivo.getName());
 
       DialogoImportarXlsx dlg = new DialogoImportarXlsx(archivo);
       var res = dlg.showAndWait();
-      res.ifPresent(r -> {
+      res.ifPresentOrElse(r -> {
+        LOG.info("Importación desde ProductoController completada: {}", r);
         Alert a = new Alert(Alert.AlertType.INFORMATION);
         a.setHeaderText("Importación terminada");
         a.setContentText(r.toString());
         a.showAndWait();
         cargarDatos();
         aplicarFiltros();
-      });
+      }, () -> LOG.info("Importación cancelada o sin resultado"));
     } catch (Exception e) {
-      e.printStackTrace();
-      new Alert(Alert.AlertType.ERROR, "Error: " + e.getMessage()).showAndWait();
+      LOG.error("Error en flujo de importación desde ProductoController", e);
+      new Alert(Alert.AlertType.ERROR,
+          "Error: " + (e.getMessage() == null ? e.toString() : e.getMessage()))
+          .showAndWait();
     }
   }
 }

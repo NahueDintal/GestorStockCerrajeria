@@ -12,12 +12,16 @@ import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.Modality;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.text.Normalizer;
 import java.util.*;
 
 public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
+
+    private static final Logger LOG = LoggerFactory.getLogger(DialogoImportarXlsx.class);
 
     private final Workbook wb;
     private List<String> encabezados = List.of();
@@ -33,7 +37,9 @@ public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
     private final Label lblInfo = new Label();
 
     public DialogoImportarXlsx(File archivo) throws Exception {
+        LOG.info("Abriendo diálogo de importación para archivo: {}", archivo.getName());
         this.wb = ImportadorXlsx.abrir(archivo);
+        LOG.debug("Workbook abierto: {} hojas", wb.getNumberOfSheets());
         initModality(Modality.APPLICATION_MODAL);
         setTitle("Importar lista de precios (Excel) — " + archivo.getName());
 
@@ -49,9 +55,15 @@ public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
         });
         cbHoja.setButtonCell(cbHoja.getCellFactory().call(null));
         cbHoja.getSelectionModel().selectedItemProperty().addListener((o,a,b) -> {
-            if (b != null) cargarEncabezados();
+            if (b != null) {
+                LOG.debug("Hoja seleccionada: índice={} nombre={}", b, wb.getSheetName(b));
+                cargarEncabezados();
+            }
         });
-        spnHeader.valueProperty().addListener((o,a,b) -> cargarEncabezados());
+        spnHeader.valueProperty().addListener((o,a,b) -> {
+            LOG.debug("Fila de encabezado cambiada a: {}", b);
+            cargarEncabezados();
+        });
 
         cbProv.setItems(FXCollections.observableArrayList(new ProveedorDAO().listar()));
 
@@ -95,16 +107,23 @@ public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
         Button ok = (Button) getDialogPane().lookupButton(ButtonType.OK);
         ok.setDisable(true);
 
-        // refresh al cambiar cualquier combo
         Runnable refresh = () -> {
             try {
-                if (cbHoja.getValue() == null || cbProv.getValue() == null) { ok.setDisable(true); return; }
+                if (cbHoja.getValue() == null || cbProv.getValue() == null) {
+                    LOG.debug("Faltan datos para refrescar (hoja o proveedor nulos)");
+                    ok.setDisable(true);
+                    return;
+                }
+                LOG.debug("Refrescando preview: hoja={}, header={}, proveedor={}",
+                        cbHoja.getValue(), spnHeader.getValue(), cbProv.getValue().getNombre());
                 List<ImportadorXlsx.Fila> filas = ImportadorXlsx.leer(
                     wb, cbHoja.getValue(), spnHeader.getValue(), mapeo());
                 tabla.setItems(FXCollections.observableArrayList(filas));
                 lblInfo.setText(filas.size() + " filas listas");
                 ok.setDisable(filas.isEmpty());
+                LOG.info("Preview actualizado: {} filas listas para importar", filas.size());
             } catch (Exception e) {
+                LOG.error("Error al refrescar preview", e);
                 lblInfo.setText("Error: " + e.getMessage());
                 ok.setDisable(true);
             }
@@ -114,12 +133,20 @@ public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
         cbProv.valueProperty().addListener((o,a,b) -> refresh.run());
 
         setResultConverter(bt -> {
-            if (bt != ButtonType.OK) return null;
+            if (bt != ButtonType.OK) {
+                LOG.info("Importación cancelada por el usuario");
+                return null;
+            }
             try {
-                return ImportadorXlsx.insertar(ImportadorXlsx.leer(
-                    wb, cbHoja.getValue(), spnHeader.getValue(), mapeo()),
-                    cbProv.getValue(), chkFinal.isSelected());
+                LOG.info("Ejecutando importación: proveedor={}, precioFinal={}",
+                        cbProv.getValue().getNombre(), chkFinal.isSelected());
+                ImportadorProductos.Resultado res = ImportadorXlsx.insertar(
+                        ImportadorXlsx.leer(wb, cbHoja.getValue(), spnHeader.getValue(), mapeo()),
+                        cbProv.getValue(), chkFinal.isSelected());
+                LOG.info("Importación completada: {}", res);
+                return res;
             } catch (Exception e) {
+                LOG.error("Error al ejecutar importación", e);
                 new Alert(Alert.AlertType.ERROR, e.getMessage()).showAndWait();
                 return null;
             }
@@ -129,7 +156,10 @@ public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
     }
 
     private void cargarEncabezados() {
+        LOG.debug("Cargando encabezados de la hoja {} fila {}",
+                cbHoja.getValue(), spnHeader.getValue());
         encabezados = ImportadorXlsx.leerEncabezados(wb, cbHoja.getValue(), spnHeader.getValue());
+        LOG.debug("Encabezados detectados: {}", encabezados);
         List<String> opts = new ArrayList<>();
         opts.add("— (ninguna) —");
         opts.addAll(encabezados);
@@ -156,8 +186,12 @@ public class DialogoImportarXlsx extends Dialog<ImportadorProductos.Resultado> {
         };
         for (String e : encabezados) {
             String n = norm(e);
-            for (String k : claves) if (n.contains(k)) return e;
+            for (String k : claves) if (n.contains(k)) {
+                LOG.debug("Auto-detección campo '{}' -> columna '{}'", campo, e);
+                return e;
+            }
         }
+        LOG.debug("Auto-detección campo '{}' -> sin coincidencia", campo);
         return "— (ninguna) —";
     }
 

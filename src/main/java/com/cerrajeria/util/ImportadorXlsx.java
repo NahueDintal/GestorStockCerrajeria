@@ -7,17 +7,18 @@ import com.cerrajeria.model.Categoria;
 import com.cerrajeria.model.Producto;
 import com.cerrajeria.model.Proveedor;
 import org.apache.poi.ss.usermodel.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.sql.*;
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.*;
-import java.io.File;
-import java.util.Map;
-import java.util.HashMap;
 
 public class ImportadorXlsx {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ImportadorXlsx.class);
 
   public static class Fila {
     public int nro;
@@ -30,26 +31,37 @@ public class ImportadorXlsx {
   }
 
   public static Workbook abrir(File archivo) throws Exception {
-    return WorkbookFactory.create(archivo);
+    LOG.info("Abriendo workbook Excel: {} ({} bytes)",
+        archivo.getName(), archivo.length());
+    Workbook wb = WorkbookFactory.create(archivo);
+    LOG.debug("Workbook abierto: {} hojas", wb.getNumberOfSheets());
+    return wb;
   }
 
   public static List<String> leerEncabezados(Workbook wb, int hoja, int filaHeader) {
+    LOG.debug("Leyendo encabezados: hoja={} filaHeader={}", hoja, filaHeader);
     Sheet s = wb.getSheetAt(hoja);
     Row r = s.getRow(filaHeader);
     List<String> out = new ArrayList<>();
-    if (r == null)
+    if (r == null) {
+      LOG.warn("Fila de encabezado {} está vacía en hoja '{}'",
+          filaHeader, s.getSheetName());
       return out;
+    }
     DataFormatter fmt = new DataFormatter();
     for (int i = 0; i < r.getLastCellNum(); i++) {
       Cell c = r.getCell(i, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
       out.add(c == null ? "" : fmt.formatCellValue(c).trim());
     }
+    LOG.debug("Encabezados leídos: {} columnas -> {}", out.size(), out);
     return out;
   }
 
   /** mapa: campo → índice de columna (-1 = no usar) */
   public static List<Fila> leer(Workbook wb, int hoja, int filaHeader,
       Map<String, Integer> mapa) {
+    LOG.debug("Leyendo filas de datos: hoja={} filaHeader={} mapa={}",
+        hoja, filaHeader, mapa);
     Sheet s = wb.getSheetAt(hoja);
     DataFormatter fmt = new DataFormatter();
     int idxCod = mapa.getOrDefault("codigo", -1);
@@ -60,17 +72,24 @@ public class ImportadorXlsx {
     int idxPre = mapa.getOrDefault("precio", -1);
 
     List<Fila> out = new ArrayList<>();
+    int totalLeidas = 0, totalDescartadas = 0;
     for (int i = filaHeader + 1; i <= s.getLastRowNum(); i++) {
       Row r = s.getRow(i);
       if (r == null)
         continue;
+      totalLeidas++;
       String cod = txt(r, idxCod, fmt);
       String nom = txt(r, idxNom, fmt);
-      if (cod.isEmpty() && nom.isEmpty())
+      if (cod.isEmpty() && nom.isEmpty()) {
+        totalDescartadas++;
         continue;
+      }
       String n = normalizar(nom);
-      if (n.startsWith("total") || n.startsWith("subtotal"))
+      if (n.startsWith("total") || n.startsWith("subtotal")) {
+        LOG.debug("Fila {} descartada: es total/subtotal ('{}')", i + 1, nom);
+        totalDescartadas++;
         continue;
+      }
 
       Fila f = new Fila();
       f.nro = i + 1;
@@ -82,11 +101,14 @@ public class ImportadorXlsx {
       f.precio = num(r, idxPre);
       out.add(f);
     }
+    LOG.info("Filas de datos leídas: {} (descartadas: {})", out.size(), totalDescartadas);
     return out;
   }
 
   public static ImportadorProductos.Resultado insertar(List<Fila> filas, Proveedor prov,
       boolean precioEsFinal) throws Exception {
+    LOG.info("Insertando {} filas para proveedor '{}' (precioEsFinal={})",
+        filas.size(), prov.getNombre(), precioEsFinal);
     var res = new ImportadorProductos.Resultado();
 
     Map<String, Integer> categorias = new HashMap<>();
@@ -101,25 +123,30 @@ public class ImportadorXlsx {
       while (rs.next())
         existentes.add(rs.getString(1));
     }
-    System.out.println("📦 Modelos ya en base: " + existentes.size());
+    LOG.info("Modelos ya en base: {}", existentes.size());
 
     double factor = (1 + prov.getIvaPorcentaje() / 100.0)
         * (1 + prov.getMarkupPorcentaje() / 100.0);
-    System.out.printf("🏭 %s → factor %.3f%n", prov.getNombre(), factor);
+    LOG.info("Proveedor '{}': factor de precio {}", prov.getNombre(),
+        String.format("%.3f", factor));
 
     for (Fila f : filas) {
       try {
         if (f.precio == null || f.precio <= 0) {
           res.saltados++;
+          String motivo = "Fila " + f.nro + ": sin precio";
+          LOG.debug("Saltada {}", motivo);
           if (res.motivos.size() < 10)
-            res.motivos.add("Fila " + f.nro + ": sin precio");
+            res.motivos.add(motivo);
           continue;
         }
         String modelo = f.codigo.isBlank() ? "S/M-" + f.nro : f.codigo;
         if (existentes.contains(modelo)) {
           res.saltados++;
+          String motivo = "Fila " + f.nro + ": código ya existe (" + modelo + ")";
+          LOG.debug("Saltada {}", motivo);
           if (res.motivos.size() < 10)
-            res.motivos.add("Fila " + f.nro + ": código ya existe (" + modelo + ")");
+            res.motivos.add(motivo);
           continue;
         }
         String nombre = f.nombre.isBlank() ? modelo : f.nombre;
@@ -153,14 +180,20 @@ public class ImportadorXlsx {
         new ProductoDAO().insertar(p);
         existentes.add(modelo);
         res.insertados++;
+        LOG.debug("Fila {}: insertado '{}' (modelo={}, costo={}, venta={})",
+            f.nro, nombre, modelo, costo, venta);
         if (res.insertados % 50 == 0)
-          System.out.println("  ... " + res.insertados + " insertados");
+          LOG.info("Progreso XLSX: {} productos insertados", res.insertados);
       } catch (Exception e) {
         res.errores++;
+        String motivo = "Fila " + f.nro + ": " + e.getMessage();
+        LOG.error("Error en fila {}: {}", f.nro, e.getMessage(), e);
         if (res.motivos.size() < 10)
-          res.motivos.add("Fila " + f.nro + ": " + e.getMessage());
+          res.motivos.add(motivo);
       }
     }
+    LOG.info("Inserción XLSX finalizada: {} insertados, {} saltados, {} errores",
+        res.insertados, res.saltados, res.errores);
     return res;
   }
 
@@ -185,6 +218,7 @@ public class ImportadorXlsx {
             ? c.getNumericCellValue()
             : null;
       } catch (Exception e) {
+        LOG.debug("Fórmula no numérica en celda col={}: {}", col, e.getMessage());
         return null;
       }
     }
@@ -195,6 +229,7 @@ public class ImportadorXlsx {
   private static Double parseNumero(String s) {
     if (s == null)
       return null;
+    String original = s;
     s = s.trim().replace("$", "").replace(" ", "").replace("ARS", "");
     if (s.isEmpty())
       return null;
@@ -218,6 +253,7 @@ public class ImportadorXlsx {
     try {
       return Double.parseDouble(s);
     } catch (Exception e) {
+      LOG.warn("Número inválido '{}' (original='{}'), usando null", s, original);
       return null;
     }
   }
@@ -244,26 +280,26 @@ public class ImportadorXlsx {
         rs.next();
         int id = rs.getInt(1);
         cache.put(key, id);
-        System.out.println("  + Categoría nueva: " + nombre);
+        LOG.info("Categoría creada: '{}' (id={})", nombre, id);
         return id;
       }
     }
   }
 
-  /**
-   * Importa un .xlsx de forma 100% automática: detecta hoja, header y columnas
-   * solo.
-   */
   public static ImportadorProductos.Resultado importar(File archivo, Proveedor prov) throws Exception {
+    LOG.info("Importación XLSX automática iniciada: '{}' para proveedor '{}'",
+        archivo.getName(), prov.getNombre());
     try (Workbook wb = WorkbookFactory.create(archivo)) {
       int hoja = 0;
       int filaHeader = detectarFilaHeader(wb, hoja);
       Map<String, Integer> mapa = detectarColumnas(wb, hoja, filaHeader);
-      System.out.println("   Hoja: " + wb.getSheetName(hoja)
-          + " | Header: fila " + (filaHeader + 1)
-          + " | Columnas: " + mapa);
+      LOG.info("Hoja='{}', header=fila {}, columnas mapeadas={}",
+          wb.getSheetName(hoja), filaHeader + 1, mapa);
       List<Fila> filas = leer(wb, hoja, filaHeader, mapa);
       return insertar(filas, prov, false);
+    } catch (Exception e) {
+      LOG.error("Error en importación XLSX de '{}'", archivo.getName(), e);
+      throw e;
     }
   }
 
@@ -271,7 +307,6 @@ public class ImportadorXlsx {
     Sheet s = wb.getSheetAt(hoja);
     DataFormatter fmt = new DataFormatter();
     int max = Math.min(25, s.getLastRowNum());
-    // Agregamos palabras clave que usa este proveedor
     String[] claves = { "cod", "sku", "art", "nombre", "descrip", "detalle",
         "pcio", "precio", "venta", "lista", "categ", "grupo", "rubro", "importe" };
 
@@ -288,11 +323,13 @@ public class ImportadorXlsx {
             break;
           }
       }
-      // Si encuentra al menos 3 coincidencias (ej: cod, grupo, art, pcio), es el
-      // encabezado
-      if (coincidencias >= 3)
+      if (coincidencias >= 3) {
+        LOG.debug("Fila header detectada en índice {} ({} coincidencias)",
+            i, coincidencias);
         return i;
+      }
     }
+    LOG.warn("No se detectó fila de header con >=3 coincidencias, usando fila 0");
     return 0;
   }
 
@@ -303,6 +340,7 @@ public class ImportadorXlsx {
     DataFormatter fmt = new DataFormatter();
 
     if (header == null) {
+      LOG.warn("Fila header vacía; usando mapeo por defecto (cod=1, nom=2, prec=3, cat=0)");
       mapa.put("codigo", 1);
       mapa.put("nombre", 2);
       mapa.put("precio", 3);
@@ -318,40 +356,43 @@ public class ImportadorXlsx {
       if (h.isEmpty())
         continue;
 
-      // 1. Código (Cód. Artículo, SKU, etc)
       if (!mapa.containsKey("codigo") && (h.contains("cod") || h.contains("sku"))) {
         mapa.put("codigo", i);
-      }
-      // 2. Categoría (Descrip. del Grupo, Rubro, Familia, etc)
-      else if (!mapa.containsKey("categoria") && (h.contains("grupo") || h.contains("rubro") || h.contains("categ")
+        LOG.debug("Columna código: {} ('{}')", i, h);
+      } else if (!mapa.containsKey("categoria") && (h.contains("grupo") || h.contains("rubro") || h.contains("categ")
           || h.contains("linea") || h.contains("familia"))) {
         mapa.put("categoria", i);
-      }
-      // 3. Precio (PCIO, Precio, Costo, Importe, etc)
-      else if (!mapa.containsKey("precio") && (h.contains("pcio") || h.contains("precio") || h.contains("costo")
+        LOG.debug("Columna categoría: {} ('{}')", i, h);
+      } else if (!mapa.containsKey("precio") && (h.contains("pcio") || h.contains("precio") || h.contains("costo")
           || h.contains("importe") || h.contains("lista"))) {
         mapa.put("precio", i);
-      }
-      // 4. Nombre (Descrip. del Artículo, Producto, Detalle)
-      else if (!mapa.containsKey("nombre")
+        LOG.debug("Columna precio: {} ('{}')", i, h);
+      } else if (!mapa.containsKey("nombre")
           && (h.contains("art") || h.contains("descrip") || h.contains("producto") || h.contains("detalle"))) {
         mapa.put("nombre", i);
-      }
-      // 5. Marca
-      else if (!mapa.containsKey("marca") && h.contains("marca")) {
+        LOG.debug("Columna nombre: {} ('{}')", i, h);
+      } else if (!mapa.containsKey("marca") && h.contains("marca")) {
         mapa.put("marca", i);
+        LOG.debug("Columna marca: {} ('{}')", i, h);
       }
     }
 
-    // Fallbacks de seguridad por si el proveedor cambia el formato
-    if (!mapa.containsKey("codigo"))
+    if (!mapa.containsKey("codigo")) {
       mapa.put("codigo", 1);
-    if (!mapa.containsKey("nombre"))
+      LOG.warn("Columna 'codigo' no detectada; fallback a índice 1");
+    }
+    if (!mapa.containsKey("nombre")) {
       mapa.put("nombre", 2);
-    if (!mapa.containsKey("precio"))
+      LOG.warn("Columna 'nombre' no detectada; fallback a índice 2");
+    }
+    if (!mapa.containsKey("precio")) {
       mapa.put("precio", 3);
-    if (!mapa.containsKey("categoria"))
+      LOG.warn("Columna 'precio' no detectada; fallback a índice 3");
+    }
+    if (!mapa.containsKey("categoria")) {
       mapa.put("categoria", 0);
+      LOG.warn("Columna 'categoria' no detectada; fallback a índice 0");
+    }
 
     return mapa;
   }

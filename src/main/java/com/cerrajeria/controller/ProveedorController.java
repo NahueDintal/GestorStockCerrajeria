@@ -7,28 +7,28 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.fxml.FXML;
+import javafx.geometry.Insets;
 import javafx.scene.control.*;
 import javafx.scene.layout.GridPane;
-import javafx.geometry.Insets;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ProveedorController {
 
-  @FXML
-  private TableView<Proveedor> tabla;
-  @FXML
-  private TableColumn<Proveedor, String> colNombre;
-  @FXML
-  private TableColumn<Proveedor, Number> colIva;
-  @FXML
-  private TableColumn<Proveedor, Number> colMarkup;
-  @FXML
-  private Button btnEditar, btnEliminar;
+  private static final Logger LOG = LoggerFactory.getLogger(ProveedorController.class);
+
+  @FXML private TableView<Proveedor> tabla;
+  @FXML private TableColumn<Proveedor, String> colNombre;
+  @FXML private TableColumn<Proveedor, Number> colIva;
+  @FXML private TableColumn<Proveedor, Number> colMarkup;
+  @FXML private Button btnEditar, btnEliminar;
 
   private final ProveedorDAO dao = new ProveedorDAO();
   private ObservableList<Proveedor> lista;
 
   @FXML
   public void initialize() {
+    LOG.info("Inicializando ProveedorController");
     colNombre.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getNombre()));
     colIva.setCellValueFactory(c -> new SimpleDoubleProperty(c.getValue().getIvaPorcentaje()));
     colMarkup.setCellValueFactory(c -> new SimpleDoubleProperty(c.getValue().getMarkupPorcentaje()));
@@ -45,30 +45,41 @@ public class ProveedorController {
 
   private void cargarDatos() {
     try {
+      LOG.info("Cargando proveedores...");
       lista = FXCollections.observableArrayList(dao.listar());
       tabla.setItems(lista);
+      LOG.info("Proveedores cargados: {}", lista.size());
     } catch (Exception e) {
-      e.printStackTrace();
+      LOG.error("Error al cargar proveedores", e);
     }
   }
 
   @FXML
   private void nuevo() {
+    LOG.info("Usuario creó nuevo proveedor");
     mostrarDialogo(null);
   }
 
   @FXML
   private void editar() {
     Proveedor sel = tabla.getSelectionModel().getSelectedItem();
-    if (sel != null)
-      mostrarDialogo(sel);
+    if (sel == null) {
+      LOG.debug("editar() invocado sin selección");
+      return;
+    }
+    LOG.info("Usuario editó proveedor '{}' (id={})", sel.getNombre(), sel.getId());
+    mostrarDialogo(sel);
   }
 
   @FXML
   private void eliminar() {
     Proveedor sel = tabla.getSelectionModel().getSelectedItem();
-    if (sel == null)
+    if (sel == null) {
+      LOG.debug("eliminar() invocado sin selección");
       return;
+    }
+    LOG.info("Solicitud de eliminación de proveedor '{}' (id={})",
+            sel.getNombre(), sel.getId());
 
     Alert a = new Alert(Alert.AlertType.CONFIRMATION);
     a.setTitle("Eliminar Proveedor");
@@ -76,16 +87,22 @@ public class ProveedorController {
     if (a.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
       try {
         dao.eliminar(sel.getId());
+        LOG.info("Proveedor '{}' eliminado correctamente", sel.getNombre());
         cargarDatos();
       } catch (Exception e) {
-        e.printStackTrace();
-        Alert err = new Alert(Alert.AlertType.ERROR, "No se pudo eliminar (quizás tiene productos asociados).");
+        LOG.error("Error al eliminar proveedor id={}", sel.getId(), e);
+        Alert err = new Alert(Alert.AlertType.ERROR,
+            "No se pudo eliminar (quizás tiene productos asociados).");
         err.show();
       }
+    } else {
+      LOG.info("Eliminación de proveedor cancelada");
     }
   }
 
   private void mostrarDialogo(Proveedor p) {
+    LOG.debug("Abriendo diálogo de proveedor (modo={})",
+            p == null ? "nuevo" : "edición");
     Dialog<Proveedor> dlg = new Dialog<>();
     dlg.setTitle(p == null ? "Nuevo Proveedor" : "Editar Proveedor");
 
@@ -115,10 +132,13 @@ public class ProveedorController {
           nuevo.setIvaPorcentaje(Double.parseDouble(txtIva.getText().replace(",", ".")));
           nuevo.setMarkupPorcentaje(Double.parseDouble(txtMarkup.getText().replace(",", ".")));
           dao.guardar(nuevo);
+          LOG.info("Proveedor guardado: '{}' (id={})", nuevo.getNombre(), nuevo.getId());
           return nuevo;
         } catch (Exception e) {
-          e.printStackTrace();
+          LOG.error("Error al guardar proveedor desde diálogo", e);
         }
+      } else {
+        LOG.info("Diálogo de proveedor cancelado");
       }
       return null;
     });

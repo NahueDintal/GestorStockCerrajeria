@@ -1,80 +1,82 @@
 package com.cerrajeria.controller;
 
+import com.cerrajeria.dao.ProveedorDAO;
+import com.cerrajeria.model.Proveedor;
 import com.cerrajeria.util.ImportadorProductos;
 import com.cerrajeria.util.ImportadorX28;
-import com.cerrajeria.util.ImportadorXlsx; // Asegurate de tener este import
+import com.cerrajeria.util.ImportadorXlsx;
 import com.cerrajeria.util.PdfToCsvConverter;
 import com.cerrajeria.util.Tema;
 import com.cerrajeria.util.ToggleSwitch;
-import com.cerrajeria.dao.ProveedorDAO;
-import com.cerrajeria.model.Proveedor;
-
 import javafx.application.Platform;
-import javafx.fxml.FXML;
-import javafx.scene.control.Alert;
-import javafx.scene.control.MenuBar;
-import javafx.scene.control.TabPane;
-import javafx.stage.FileChooser;
-import javafx.scene.control.ButtonType;
 import javafx.collections.FXCollections;
-import javafx.scene.Node;
-import javafx.scene.control.ComboBox;
-import javafx.scene.control.Dialog;
-import javafx.scene.control.Label;
-import javafx.scene.control.TextField;
-import javafx.scene.layout.GridPane;
+import javafx.fxml.FXML;
 import javafx.geometry.Insets;
+import javafx.scene.Node;
+import javafx.scene.control.*;
+import javafx.scene.layout.GridPane;
+import javafx.stage.FileChooser;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-import java.util.List;
 import java.io.File;
+import java.util.List;
 
 public class MainController {
 
-  @FXML
-  private MenuBar menuBar;
-  @FXML
-  private ToggleSwitch themeSwitch;
-  @FXML
-  private TabPane tabPane;
+  private static final Logger LOG = LoggerFactory.getLogger(MainController.class);
 
-  @FXML
-  private HistorialController historialViewController;
-  @FXML
-  private ProductoController productoViewController;
-  @FXML
-  private ProveedorController proveedorViewController;
+  @FXML private MenuBar menuBar;
+  @FXML private ToggleSwitch themeSwitch;
+  @FXML private TabPane tabPane;
+  @FXML private HistorialController historialViewController;
+  @FXML private ProductoController productoViewController;
+  @FXML private ProveedorController proveedorViewController;
 
   @FXML
   public void initialize() {
+    LOG.info("Inicializando MainController");
     boolean esOscuro = (Tema.getActual() == Tema.Modo.OSCURO);
     themeSwitch.setSelectedSilent(esOscuro);
-    themeSwitch.setOnToggle(() -> Tema.alternar(menuBar.getScene()));
+    themeSwitch.setOnToggle(() -> {
+      LOG.info("Usuario cambió el tema");
+      Tema.alternar(menuBar.getScene());
+    });
 
     tabPane.getSelectionModel().selectedItemProperty().addListener((obs, vieja, nueva) -> {
-      if (nueva != null && "Historial".equals(nueva.getText()) && historialViewController != null)
-        historialViewController.refrescar();
+      if (nueva != null) {
+        LOG.debug("Pestaña activa: {}", nueva.getText());
+        if ("Historial".equals(nueva.getText()) && historialViewController != null) {
+          LOG.info("Refrescando historial al cambiar de pestaña");
+          historialViewController.refrescar();
+        }
+      }
     });
   }
 
   @FXML
   private void temaClaro() {
+    LOG.info("Usuario aplicó tema CLARO");
     Tema.aplicar(menuBar.getScene(), Tema.Modo.CLARO);
     themeSwitch.setSelectedSilent(false);
   }
 
   @FXML
   private void temaOscuro() {
+    LOG.info("Usuario aplicó tema OSCURO");
     Tema.aplicar(menuBar.getScene(), Tema.Modo.OSCURO);
     themeSwitch.setSelectedSilent(true);
   }
 
   @FXML
   private void salir() {
+    LOG.info("Usuario solicitó salir de la aplicación");
     Platform.exit();
   }
 
   @FXML
   private void acercaDe() {
+    LOG.info("Usuario abrió 'Acerca de'");
     Alert a = new Alert(Alert.AlertType.INFORMATION);
     a.setTitle("Acerca de");
     a.setHeaderText("Cerrajería — Lista de Precios");
@@ -85,6 +87,7 @@ public class MainController {
   /** ÚNICO método de importación: detecta solo si es Excel, PDF, X28 o CSV */
   @FXML
   private void importar() {
+    LOG.info("Usuario inició flujo de importación");
     FileChooser fc = new FileChooser();
     fc.setTitle("Seleccionar lista de precios");
     fc.getExtensionFilters().addAll(
@@ -93,68 +96,75 @@ public class MainController {
         new FileChooser.ExtensionFilter("Todos los archivos", "*.*"));
 
     File archivo = fc.showOpenDialog(menuBar.getScene().getWindow());
-    if (archivo == null)
+    if (archivo == null) {
+      LOG.info("Importación cancelada por el usuario (sin archivo seleccionado)");
       return;
+    }
+    LOG.info("Archivo seleccionado para importar: {} ({} bytes)",
+            archivo.getName(), archivo.length());
 
-    File csvTemporal = null; // Para borrar el PDF convertido después
+    File csvTemporal = null;
 
     try {
       List<Proveedor> proveedores = new ProveedorDAO().listar();
+      LOG.debug("Proveedores disponibles: {}", proveedores.size());
       Proveedor proveedor = dialogoProveedor(proveedores);
-      if (proveedor == null)
+      if (proveedor == null) {
+        LOG.info("Importación cancelada (sin proveedor seleccionado)");
         return;
+      }
+      LOG.info("Proveedor confirmado para importación: {} (id={})",
+              proveedor.getNombre(), proveedor.getId());
 
       ImportadorProductos.Resultado r;
       String nombreArchivo = archivo.getName().toLowerCase();
 
-      // 1. FLUJO EXCEL (Cosquín)
       if (nombreArchivo.endsWith(".xlsx") || nombreArchivo.endsWith(".xls")) {
-        System.out.println("▶ Importando Excel: " + archivo.getName());
+        LOG.info("Rama EXCEL (.xlsx/.xls) para: {}", archivo.getName());
         r = ImportadorXlsx.importar(archivo, proveedor);
-      }
-      // 2. FLUJO PDF (Otro proveedor)
-      else if (nombreArchivo.endsWith(".pdf")) {
-        System.out.println("▶ Convirtiendo PDF a CSV temporal: " + archivo.getName());
+      } else if (nombreArchivo.endsWith(".pdf")) {
+        LOG.info("Rama PDF: convirtiendo a CSV temporal: {}", archivo.getName());
         csvTemporal = PdfToCsvConverter.convertir(archivo);
-        System.out.println("▶ Importando datos del PDF...");
+        LOG.debug("CSV temporal generado en: {}", csvTemporal.getAbsolutePath());
+        LOG.info("Rama PDF: importando datos del CSV temporal");
         r = ImportadorProductos.importar(csvTemporal, proveedor);
-      }
-      // 3. FLUJO TEXTO X-28
-      else if (nombreArchivo.endsWith(".txt") || nombreArchivo.contains("x28") || nombreArchivo.contains("x-28")) {
-        System.out.println("▶ Importando X-28: " + archivo.getName());
+      } else if (nombreArchivo.endsWith(".txt") || nombreArchivo.contains("x28") || nombreArchivo.contains("x-28")) {
+        LOG.info("Rama X-28 (.txt): {}", archivo.getName());
         r = ImportadorX28.importar(archivo, proveedor);
-      }
-      // 4. FLUJO CSV GENÉRICO
-      else {
-        System.out.println("▶ Importando CSV genérico: " + archivo.getName());
+      } else {
+        LOG.info("Rama CSV genérico: {}", archivo.getName());
         r = ImportadorProductos.importar(archivo, proveedor);
       }
 
+      LOG.info("Importación finalizada: {}", r);
       Alert ok = new Alert(Alert.AlertType.INFORMATION);
       ok.setTitle("Importación terminada");
       ok.setHeaderText("Proveedor: " + proveedor.getNombre());
       ok.setContentText(r.toString());
       ok.showAndWait();
 
-      if (productoViewController != null)
+      if (productoViewController != null) {
+        LOG.debug("Refrescando ProductoController tras importación");
         productoViewController.refrescar();
-
+      }
     } catch (Exception e) {
-      e.printStackTrace();
+      LOG.error("Error durante la importación del archivo '{}'", archivo.getName(), e);
       Alert err = new Alert(Alert.AlertType.ERROR);
       err.setTitle("Error al importar");
       err.setHeaderText("No se pudo leer el archivo");
       err.setContentText(e.getMessage() == null ? e.toString() : e.getMessage());
       err.showAndWait();
     } finally {
-      // Borramos el CSV temporal del PDF si se creó
       if (csvTemporal != null && csvTemporal.exists()) {
-        csvTemporal.delete();
+        boolean deleted = csvTemporal.delete();
+        LOG.debug("Limpieza CSV temporal '{}': {}", csvTemporal.getName(),
+                deleted ? "eliminado" : "NO se pudo eliminar");
       }
     }
   }
 
   private Proveedor dialogoProveedor(List<Proveedor> existentes) {
+    LOG.debug("Abriendo diálogo de proveedor ({} existentes)", existentes.size());
     Dialog<Proveedor> dlg = new Dialog<>();
     dlg.setTitle("Datos del proveedor");
     dlg.setHeaderText("¿De qué proveedor es esta lista?");
@@ -184,6 +194,7 @@ public class MainController {
 
     cbProv.valueProperty().addListener((o, a, b) -> {
       if (b != null) {
+        LOG.debug("Proveedor seleccionado en diálogo: {}", b.getNombre());
         txtNombre.setText(b.getNombre());
         txtIva.setText(String.valueOf(b.getIvaPorcentaje()));
         txtMarkup.setText(String.valueOf(b.getMarkupPorcentaje()));
@@ -212,19 +223,21 @@ public class MainController {
     txtNombre.textProperty().addListener((o, a, b) -> okBtn.setDisable(b == null || b.isBlank()));
 
     dlg.setResultConverter(bt -> {
-      if (bt != ButtonType.OK)
+      if (bt != ButtonType.OK) {
+        LOG.info("Diálogo de proveedor cancelado");
         return null;
+      }
       try {
         Proveedor p = cbProv.getValue();
-        if (p == null)
-          p = new Proveedor();
+        if (p == null) p = new Proveedor();
         p.setNombre(txtNombre.getText().trim());
         p.setIvaPorcentaje(Double.parseDouble(txtIva.getText().replace(",", ".")));
         p.setMarkupPorcentaje(Double.parseDouble(txtMarkup.getText().replace(",", ".")));
         new ProveedorDAO().guardar(p);
+        LOG.info("Proveedor guardado desde diálogo: {} (id={})", p.getNombre(), p.getId());
         return p;
       } catch (Exception e) {
-        e.printStackTrace();
+        LOG.error("Error al guardar proveedor desde diálogo", e);
         return null;
       }
     });

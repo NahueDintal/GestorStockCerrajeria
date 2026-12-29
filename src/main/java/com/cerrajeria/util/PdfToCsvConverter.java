@@ -2,6 +2,8 @@ package com.cerrajeria.util;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -11,16 +13,27 @@ import java.util.regex.Pattern;
 
 public class PdfToCsvConverter {
 
+  private static final Logger LOG = LoggerFactory.getLogger(PdfToCsvConverter.class);
+
   // Busca el código en cualquier parte de la línea (ej: P1113248)
   private static final Pattern PATRON_CODIGO = Pattern.compile("(P\\d{6,8})");
   // Busca el precio en cualquier parte de la línea (ej: $ 58.400)
   private static final Pattern PATRON_PRECIO = Pattern.compile("\\$\\s*([\\d\\.]+)");
 
   public static File convertir(File pdfFile) throws IOException {
+    LOG.info("Convirtiendo PDF a CSV: '{}' ({} bytes)",
+        pdfFile.getName(), pdfFile.length());
     File csvTemp = File.createTempFile("x28_import_", ".csv");
+    LOG.debug("CSV temporal creado en: {}", csvTemp.getAbsolutePath());
+
+    int productosEscritos = 0;
+    int paginasProcesadas = 0;
 
     try (PDDocument document = PDDocument.load(pdfFile);
         FileWriter writer = new FileWriter(csvTemp)) {
+
+      int totalPaginas = document.getNumberOfPages();
+      LOG.info("PDF cargado: {} páginas", totalPaginas);
 
       writer.write("Descrip. del Grupo,Cód. Artículo,Descrip. del Artículo,PCIO,IVA,PUBLICO 50%\n");
 
@@ -34,23 +47,26 @@ public class PdfToCsvConverter {
       StringBuilder descripcionBuffer = new StringBuilder();
       Double precioActual = null;
 
-      for (int pagina = 1; pagina <= document.getNumberOfPages(); pagina++) {
+      for (int pagina = 1; pagina <= totalPaginas; pagina++) {
+        paginasProcesadas++;
         stripper.setStartPage(pagina);
         stripper.setEndPage(pagina);
         String textoPagina = stripper.getText(document);
 
         String[] lineas = textoPagina.split("\n");
+        LOG.debug("Página {}/{}: {} líneas extraídas",
+            pagina, totalPaginas, lineas.length);
 
         for (String linea : lineas) {
           linea = linea.trim();
           if (linea.isEmpty())
             continue;
 
-          // 1. Detectar títulos de sección (ej: "TECLADOS", "CENTRALES DE ALARMA")
           if (linea.matches("^[A-ZÁÉÍÓÚÑ\\s\\-]{5,}$") && !linea.contains("$") && !linea.contains("|")
               && linea.length() < 40) {
             if (!linea.contains("LISTA DE PRECIOS") && !linea.contains("RESIDENCIAS") && !linea.contains("ALARMAS")) {
               categoriaActual = linea;
+              LOG.debug("Sección detectada en pág {}: '{}'", pagina, categoriaActual);
             }
             continue;
           }
@@ -62,35 +78,30 @@ public class PdfToCsvConverter {
           boolean tienePrecio = mPrecio.find();
 
           if (tieneCodigo) {
-            // Si teníamos un producto esperando precio, lo guardamos
             if (modeloActual != null && precioActual != null) {
-              escribirProducto(writer, categoriaActual, codigoActual, modeloActual, descripcionBuffer.toString(),
-                  precioActual);
+              escribirProducto(writer, categoriaActual, codigoActual, modeloActual,
+                  descripcionBuffer.toString(), precioActual);
+              productosEscritos++;
             }
 
-            // Nuevo producto
             codigoActual = mCodigo.group(1);
 
-            // El modelo es el texto antes del código, quitando el "|"
             String antesDelCodigo = linea.substring(0, mCodigo.start()).trim();
             antesDelCodigo = antesDelCodigo.replace("|", "").trim();
-            // Si el texto antes del código está vacío, usamos el código como modelo
             modeloActual = antesDelCodigo.isEmpty() ? codigoActual : antesDelCodigo;
 
             descripcionBuffer.setLength(0);
             precioActual = null;
 
-            // Si el precio está en la misma línea, lo tomamos
             if (tienePrecio) {
               String precioStr = mPrecio.group(1).replace(".", "");
               try {
                 precioActual = Double.parseDouble(precioStr);
               } catch (NumberFormatException e) {
+                LOG.warn("Precio inválido en pág {}: '{}'", pagina, precioStr);
               }
             } else {
-              // El texto después del código (si hay) es parte de la descripción
               String despuesDelCodigo = linea.substring(mCodigo.end()).trim();
-              // Limpiamos iconos comunes como "MANUAL DIGITAL", "MPXH", "PS"
               despuesDelCodigo = despuesDelCodigo.replaceAll("(MANUAL DIGITAL|MPXH|PS|\\b\\d+\\s*pts?\\.?)\\s*", "")
                   .trim();
               if (!despuesDelCodigo.isEmpty()) {
@@ -98,22 +109,19 @@ public class PdfToCsvConverter {
               }
             }
           } else if (tienePrecio && modeloActual != null) {
-            // Si tenemos un producto y encontramos un precio, lo asignamos
             String precioStr = mPrecio.group(1).replace(".", "");
             try {
               precioActual = Double.parseDouble(precioStr);
             } catch (NumberFormatException e) {
+              LOG.warn("Precio inválido en pág {}: '{}'", pagina, precioStr);
             }
 
-            // Si hay texto antes del precio, es descripción
             String antesDelPrecio = linea.substring(0, mPrecio.start()).trim();
-            // Limpiamos los puntos (ej: "10 pts.")
             antesDelPrecio = antesDelPrecio.replaceAll("\\b\\d+\\s*pts?\\.?\\s*", "").trim();
             if (!antesDelPrecio.isEmpty()) {
               descripcionBuffer.append(antesDelPrecio).append(" ");
             }
           } else if (modeloActual != null) {
-            // Línea de descripción
             if (!linea.matches("^\\d+\\s*pts?\\.?.*$")) {
               descripcionBuffer.append(linea).append(" ");
             }
@@ -121,12 +129,17 @@ public class PdfToCsvConverter {
         }
       }
 
-      // Guardar el último producto si quedó pendiente
       if (modeloActual != null && precioActual != null) {
-        escribirProducto(writer, categoriaActual, codigoActual, modeloActual, descripcionBuffer.toString(),
-            precioActual);
+        escribirProducto(writer, categoriaActual, codigoActual, modeloActual,
+            descripcionBuffer.toString(), precioActual);
+        productosEscritos++;
       }
+    } catch (Exception e) {
+      LOG.error("Error convirtiendo PDF '{}' a CSV", pdfFile.getName(), e);
+      throw e;
     }
+    LOG.info("Conversión PDF->CSV finalizada: {} páginas, {} productos escritos en '{}'",
+        paginasProcesadas, productosEscritos, csvTemp.getName());
     return csvTemp;
   }
 
@@ -134,16 +147,16 @@ public class PdfToCsvConverter {
       String descripcion, double precio) throws IOException {
     String descFinal = descripcion.trim().replaceAll("\\s+", " ").replace(",", " ").replace("\"", "");
 
-    // Armamos el nombre completo
     String nombreCompleto = modelo + (descFinal.isEmpty() ? "" : " - " + descFinal);
 
-    // TRUNCAMOS para que no rompa el límite de la base de datos
     if (nombreCompleto.length() > 100) {
       nombreCompleto = nombreCompleto.substring(0, 97) + "...";
     }
 
-    // Escribimos: Categoria, Codigo, Nombre(truncado), Precio
     writer.write(String.format("%s,%s,\"%s\",%.2f,0,0\n",
         categoria, codigo, nombreCompleto, precio));
+
+    LOG.trace("Producto escrito en CSV: cat='{}' cod='{}' nombre='{}' precio={}",
+        categoria, codigo, nombreCompleto, precio);
   }
 }

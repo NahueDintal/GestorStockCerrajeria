@@ -2,6 +2,8 @@ package com.cerrajeria.dao;
 
 import com.cerrajeria.model.Categoria;
 import com.cerrajeria.model.Producto;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.sql.*;
 import java.time.LocalDate;
@@ -10,6 +12,8 @@ import java.util.List;
 
 public class ProductoDAO {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ProductoDAO.class);
+
     private static final String SELECT_BASE = """
             SELECT p.*, c.nombre AS categoria_nombre
             FROM producto p
@@ -17,6 +21,9 @@ public class ProductoDAO {
         """;
 
     public int insertar(Producto p) throws SQLException {
+        LOG.info("Insertando producto: '{}' (marca={}, cat={})",
+                p.getNombre(), p.getMarca(),
+                p.getCategoria() == null ? "null" : p.getCategoria().getNombre());
         String sql = """
             INSERT INTO producto
             (nombre, marca, categoria_id, tipo, modelo, material,
@@ -29,19 +36,26 @@ public class ProductoDAO {
              PreparedStatement ps = cn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
 
             llenar(ps, p);
-            ps.executeUpdate();
+            int filas = ps.executeUpdate();
+            LOG.debug("INSERT producto ejecutado: {} filas afectadas", filas);
 
             try (ResultSet rs = ps.getGeneratedKeys()) {
                 if (rs.next()) {
                     p.setId(rs.getInt(1));
+                    LOG.info("Producto insertado: '{}' -> id={}", p.getNombre(), p.getId());
                     return p.getId();
                 }
             }
+            LOG.warn("INSERT producto '{}' no devolvió ID generado", p.getNombre());
+            return -1;
+        } catch (SQLException e) {
+            LOG.error("Error al insertar producto '{}'", p.getNombre(), e);
+            throw e;
         }
-        return -1;
     }
 
     public boolean actualizar(Producto p) throws SQLException {
+        LOG.info("Actualizando producto id={} ('{}')", p.getId(), p.getNombre());
         String sql = """
             UPDATE producto SET
                 nombre=?, marca=?, categoria_id=?, tipo=?, modelo=?,
@@ -56,54 +70,93 @@ public class ProductoDAO {
 
             llenar(ps, p);
             ps.setInt(20, p.getId());
-            return ps.executeUpdate() > 0;
+            boolean ok = ps.executeUpdate() > 0;
+            if (ok) {
+                LOG.info("Producto id={} actualizado correctamente", p.getId());
+            } else {
+                LOG.warn("UPDATE producto id={} no afectó ninguna fila (¿no existe?)", p.getId());
+            }
+            return ok;
+        } catch (SQLException e) {
+            LOG.error("Error al actualizar producto id={}", p.getId(), e);
+            throw e;
         }
     }
 
     public boolean desactivar(int id) throws SQLException {
+        LOG.info("Desactivando producto id={}", id);
         String sql = "UPDATE producto SET activo = 0 WHERE id = ?";
         try (Connection cn = ConexionDB.getConexion();
              PreparedStatement ps = cn.prepareStatement(sql)) {
             ps.setInt(1, id);
-            return ps.executeUpdate() > 0;
+            boolean ok = ps.executeUpdate() > 0;
+            if (ok) {
+                LOG.info("Producto id={} desactivado", id);
+            } else {
+                LOG.warn("No se pudo desactivar: producto id={} no existe", id);
+            }
+            return ok;
+        } catch (SQLException e) {
+            LOG.error("Error al desactivar producto id={}", id, e);
+            throw e;
         }
     }
 
     public Producto buscarPorId(int id) throws SQLException {
+        LOG.debug("Buscando producto id={}", id);
         String sql = SELECT_BASE + " WHERE p.id = ?";
         try (Connection cn = ConexionDB.getConexion();
              PreparedStatement ps = cn.prepareStatement(sql)) {
             ps.setInt(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return mapear(rs);
+                if (rs.next()) {
+                    Producto p = mapear(rs);
+                    LOG.debug("Producto id={} encontrado: '{}'", id, p.getNombre());
+                    return p;
+                }
             }
+        } catch (SQLException e) {
+            LOG.error("Error al buscar producto id={}", id, e);
+            throw e;
         }
+        LOG.warn("Producto id={} no encontrado", id);
         return null;
     }
 
     public List<Producto> listarActivos() throws SQLException {
+        LOG.debug("Listando productos activos");
         String sql = SELECT_BASE + " WHERE p.activo = 1 ORDER BY p.nombre";
         List<Producto> lista = new ArrayList<>();
         try (Connection cn = ConexionDB.getConexion();
              PreparedStatement ps = cn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) lista.add(mapear(rs));
+        } catch (SQLException e) {
+            LOG.error("Error al listar productos activos", e);
+            throw e;
         }
+        LOG.info("Productos activos listados: {}", lista.size());
         return lista;
     }
 
     public List<Producto> listarTodos() throws SQLException {
+        LOG.debug("Listando todos los productos");
         String sql = SELECT_BASE + " ORDER BY p.nombre";
         List<Producto> lista = new ArrayList<>();
         try (Connection cn = ConexionDB.getConexion();
              PreparedStatement ps = cn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) lista.add(mapear(rs));
+        } catch (SQLException e) {
+            LOG.error("Error al listar todos los productos", e);
+            throw e;
         }
+        LOG.info("Productos totales listados: {}", lista.size());
         return lista;
     }
 
     public List<Producto> buscar(String texto) throws SQLException {
+        LOG.debug("Buscando productos por texto: '{}'", texto);
         String sql = SELECT_BASE + """
             WHERE p.activo = 1 AND (
                 LOWER(p.nombre) LIKE ? OR
@@ -122,7 +175,11 @@ public class ProductoDAO {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) lista.add(mapear(rs));
             }
+        } catch (SQLException e) {
+            LOG.error("Error al buscar productos con texto '{}'", texto, e);
+            throw e;
         }
+        LOG.info("Búsqueda '{}' -> {} resultados", texto, lista.size());
         return lista;
     }
 

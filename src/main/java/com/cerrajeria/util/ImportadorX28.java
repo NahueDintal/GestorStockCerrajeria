@@ -6,6 +6,8 @@ import com.cerrajeria.dao.ProductoDAO;
 import com.cerrajeria.model.Categoria;
 import com.cerrajeria.model.Producto;
 import com.cerrajeria.model.Proveedor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +23,8 @@ import java.util.regex.*;
  */
 public class ImportadorX28 {
 
+  private static final Logger LOG = LoggerFactory.getLogger(ImportadorX28.class);
+
   // "KL20 S   | P1218860   MANUAL DIGITAL"
   private static final Pattern P_PRODUCTO = Pattern.compile(
       "^(.+?)\\s*\\|\\s*(P\\d+)\\s*(.*)$");
@@ -32,6 +36,9 @@ public class ImportadorX28 {
   public static ImportadorProductos.Resultado importar(File archivo, Proveedor proveedor)
       throws Exception {
 
+    LOG.info("Importación X-28 iniciada: archivo='{}', proveedor='{}'",
+        archivo.getName(), proveedor.getNombre());
+
     var r = new ImportadorProductos.Resultado();
     Map<String, Integer> categorias = new HashMap<>();
     for (Categoria c : new CategoriaDAO().listar()) {
@@ -40,10 +47,9 @@ public class ImportadorX28 {
 
     double factor = (1 + proveedor.getIvaPorcentaje() / 100.0)
         * (1 + proveedor.getMarkupPorcentaje() / 100.0);
-    System.out.println("🏭 Proveedor: " + proveedor.getNombre());
-    System.out.printf("   → Precio final = costo × %.3f%n", factor);
+    LOG.info("Proveedor '{}': factor de precio {}", proveedor.getNombre(),
+        String.format("%.3f", factor));
 
-    // Modelos ya en base (para no duplicar)
     Set<String> existentes = new HashSet<>();
     try (Connection cn = ConexionDB.getConexion();
          PreparedStatement ps = cn.prepareStatement(
@@ -51,17 +57,16 @@ public class ImportadorX28 {
          ResultSet rs = ps.executeQuery()) {
       while (rs.next()) existentes.add(rs.getString(1));
     }
-    System.out.println("📦 Modelos ya en base: " + existentes.size());
+    LOG.info("Modelos ya en base: {}", existentes.size());
 
-    // Leer todo
     List<String> lineas = new ArrayList<>();
     try (BufferedReader br = new BufferedReader(new InputStreamReader(
         new FileInputStream(archivo), StandardCharsets.UTF_8))) {
       String l;
       while ((l = br.readLine()) != null) lineas.add(l);
     }
+    LOG.debug("Archivo X-28 leído: {} líneas", lineas.size());
 
-    // Parser
     String categoriaActual = "Sin categoría";
     String modeloComercial = null, codigo = null, tipo = null;
     Double precio = null;
@@ -73,9 +78,9 @@ public class ImportadorX28 {
       String limpia = quitarComillas(cruda).trim();
       if (limpia.isEmpty()) continue;
 
-      // ¿Encabezado de sección?
       String seccion = detectarSeccion(limpia);
       if (seccion != null) {
+        LOG.debug("Sección '{}' detectada en línea {}", seccion, fila);
         volcar(r, proveedor, categorias, modeloComercial, codigo, tipo,
             descripcion, precio, categoriaActual, bloqueInicio, existentes);
         modeloComercial = null; precio = null;
@@ -84,7 +89,6 @@ public class ImportadorX28 {
         continue;
       }
 
-      // ¿Inicio de producto?
       Matcher mProd = P_PRODUCTO.matcher(limpia);
       if (mProd.matches()) {
         volcar(r, proveedor, categorias, modeloComercial, codigo, tipo,
@@ -95,19 +99,19 @@ public class ImportadorX28 {
         precio = null;
         descripcion.setLength(0);
         bloqueInicio = fila;
+        LOG.debug("Producto detectado en línea {}: modelo='{}', código={}",
+            fila, modeloComercial, codigo);
         continue;
       }
 
-      if (modeloComercial == null) continue; // ruido entre productos
+      if (modeloComercial == null) continue;
 
-      // ¿Contiene precio?
       Matcher mP = P_PRECIO.matcher(limpia);
       if (mP.find() && precio == null) {
         precio = parsePrecioArg(mP.group(1));
-        // Texto antes del $ → descripción
+        LOG.debug("Precio detectado en línea {}: {} -> {}", fila, mP.group(1), precio);
         String antes = limpia.substring(0, mP.start()).trim();
         if (!antes.isEmpty()) descripcion.append(antes).append(' ');
-        // Texto después (fuera del sufijo de puntos) → descripción
         String despues = limpia.substring(mP.end()).trim();
         if (!despues.isEmpty() && !despues.matches("^\\d+\\s*pts?\\.?.*$")) {
           descripcion.append(despues).append(' ');
@@ -115,18 +119,16 @@ public class ImportadorX28 {
         continue;
       }
 
-      // Línea de descripción
       descripcion.append(limpia).append(' ');
     }
 
-    // Último bloque
     volcar(r, proveedor, categorias, modeloComercial, codigo, tipo,
         descripcion, precio, categoriaActual, bloqueInicio, existentes);
 
+    LOG.info("Importación X-28 finalizada: {} insertados, {} saltados, {} errores",
+        r.insertados, r.saltados, r.errores);
     return r;
   }
-
-  // ========== Volcado de un producto a la base ==========
 
   private static void volcar(ImportadorProductos.Resultado r, Proveedor proveedor,
                              Map<String, Integer> categorias,
@@ -135,12 +137,17 @@ public class ImportadorX28 {
                              String categoria, int fila, Set<String> existentes)
       throws SQLException {
 
-    if (modeloComercial == null || precio == null) return;
+    if (modeloComercial == null || precio == null) {
+      LOG.trace("Bloque descartado (incompleto) iniciado en línea {}", fila);
+      return;
+    }
 
     if (existentes.contains(codigo)) {
       r.saltados++;
+      String motivo = "Línea " + fila + ": código ya existe (" + codigo + ")";
+      LOG.debug("Saltado {}", motivo);
       if (r.motivos.size() < 10)
-        r.motivos.add("Línea " + fila + ": código ya existe (" + codigo + ")");
+        r.motivos.add(motivo);
       return;
     }
 
@@ -155,7 +162,7 @@ public class ImportadorX28 {
 
     Producto p = new Producto();
     p.setNombre(nombre);
-    p.setModelo(codigo);                       // P1218860 → único
+    p.setModelo(codigo);
     p.setDescripcion(desc);
     p.setCategoria(new Categoria(catId, categoria));
     p.setPrecioCosto(precio);
@@ -171,12 +178,11 @@ public class ImportadorX28 {
     new ProductoDAO().insertar(p);
     existentes.add(codigo);
     r.insertados++;
+    LOG.debug("Insertado '{}' (código={}, costo={})", nombre, codigo, precio);
 
     if (r.insertados % 50 == 0)
-      System.out.println("  ... " + r.insertados + " insertados");
+      LOG.info("Progreso X-28: {} productos insertados", r.insertados);
   }
-
-  // ========== Detección de secciones / categorías ==========
 
   private static String detectarSeccion(String linea) {
     String n = normalize(linea);
@@ -213,13 +219,11 @@ public class ImportadorX28 {
         rs.next();
         int id = rs.getInt(1);
         cache.put(key, id);
-        System.out.println("  + Categoría nueva: " + nombre);
+        LOG.info("Categoría creada: '{}' (id={})", nombre, id);
         return id;
       }
     }
   }
-
-  // ========== Helpers ==========
 
   private static String normalize(String s) {
     return Normalizer.normalize(s, Normalizer.Form.NFD)
@@ -237,13 +241,14 @@ public class ImportadorX28 {
 
   private static double parsePrecioArg(String s) {
     if (s == null) return 0;
+    String original = s;
     s = s.trim().replace("$", "").replace(" ", "");
-    // Formato argentino "104.650" → 104650
     if (s.matches("\\d{1,3}(\\.\\d{3})+")) s = s.replace(".", "");
     s = s.replace(",", ".");
     try {
       return Double.parseDouble(s);
     } catch (NumberFormatException e) {
+      LOG.warn("Precio X-28 inválido '{}' (original='{}'), usando 0", s, original);
       return 0;
     }
   }
