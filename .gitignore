@@ -1,5 +1,42 @@
+# ===== Logs =====
+logs/
+*.log
+
+# ===== Build / Maven =====
+target/
 out/
+*.class
+
+# ===== IDE =====
 .idea/
 *.iml
-dist/
-target/
+.vscode/
+.settings/
+.project
+.classpath
+
+# ===== SO =====
+.DS_Store
+Thumbs.db
+
+# ===== Secretos =====
+.env
+.env.*
+!.env.example
+
+# ===== Backups / temporales =====
+*.bak
+*.tmp
+*.swp
+*~
+
+# ===== Datos locales =====
+listasPrecio/
+ScriptSql/
+ScriptsSQL.txt
+
+# ===== Notas personales =====
+tareas/
+tareas.txt
+NoMeLeas.md
+jc.json
